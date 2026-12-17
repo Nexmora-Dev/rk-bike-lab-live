@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RK Bike Lab — test kamery</title>
+<style>
+  :root { --bg:#111418; --panel:#1b2027; --line:#2c333d; --fg:#e6e9ee; --muted:#9aa4b2; --ok:#3fb950; --warn:#d29922; --bad:#f85149; --acc:#4c9aff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, "Segoe UI", sans-serif; padding:16px; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  h2 { font-size:14px; margin:0 0 8px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  p.lead { color:var(--muted); margin:0 0 16px; }
+  .grid { display:grid; grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); gap:16px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:16px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
+  label { color:var(--muted); }
+  select, input[type=number] { background:#0d1014; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:5px 6px; }
+  input[type=number] { width:80px; }
+  button { background:#263041; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:6px 10px; cursor:pointer; }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#05101f; font-weight:600; }
+  button:disabled { opacity:.45; cursor:default; }
+  #stage { position:relative; background:#000; border-radius:6px; overflow:hidden; aspect-ratio: 4 / 3; }
+  #stage video { width:100%; height:100%; object-fit:contain; display:block; }
+  #stage .kops { position:absolute; top:0; bottom:0; left:50%; width:0; border-left:2px dashed rgba(255,80,80,.85); pointer-events:none; }
+  .stats { display:grid; grid-template-columns: repeat(auto-fit, minmax(130px,1fr)); gap:8px; }
+  .stat { background:#0d1014; border:1px solid var(--line); border-radius:6px; padding:8px; }
+  .stat b { display:block; font-size:20px; font-variant-numeric: tabular-nums; }
+  .stat span { color:var(--muted); font-size:12px; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  .ctrl { display:grid; grid-template-columns: 150px 1fr 110px; gap:8px; align-items:center; margin-bottom:6px; }
+  .ctrl input[type=range] { width:100%; }
+  pre { background:#0d1014; border:1px solid var(--line); border-radius:6px; padding:8px; max-height:220px; overflow:auto; font-size:12px; margin:0; }
+  #log { max-height:260px; }
+  .verdict li { margin-bottom:4px; }
+  .hint { color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<h1>RK Bike Lab — test kamery (UVC / getUserMedia)</h1>
+<p class="lead">Działa offline. Otwórz ten plik w Edge lub Chrome na laptopie studyjnym (WebView2 w Tauri to ten sam silnik Chromium). Sprawdza: realne fps i zgubione klatki, ręczną ekspozycję, podgląd na drugim ekranie / TV.</p>
+
+<div class="grid">
+  <div>
+    <section>
+      <h2>1. Kamera i tryb</h2>
+      <div class="row">
+        <button id="btnPerm" class="primary">Zezwól na kamerę / odśwież listę</button>
+        <select id="selDevice"><option>— najpierw zezwól —</option></select>
+      </div>
+      <div class="row">
+        <label>Szer.</label><input id="inW" type="number" value="1440">
+        <label>Wys.</label><input id="inH" type="number" value="1080">
+        <label>fps</label><input id="inF" type="number" value="120">
+        <label><input id="chkExact" type="checkbox" checked> wymagaj dokładnie</label>
+        <button id="btnStart" class="primary">Start</button>
+        <button id="btnStop" disabled>Stop</button>
+      </div>
+      <div class="row hint">Presety:
+        <button data-p="1440,1080,120">1440×1080@120</button>
+        <button data-p="1440,1080,60">1440×1080@60</button>
+        <button data-p="1440,1080,30">1440×1080@30</button>
+        <button data-p="640,480,240">640×480@240</button>
+      </div>
+      <div id="stage"><video id="video" autoplay muted playsinline></video><div class="kops" id="kops" hidden></div></div>
+      <div class="row" style="margin-top:8px">
+        <label><input id="chkKops" type="checkbox"> pion pomocniczy (środek kadru)</label>
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Pomiar klatek (licznik z MediaStreamTrackProcessor, nie z ekranu)</h2>
+      <div class="stats">
+        <div class="stat"><b id="sFps">–</b><span>fps odebrane (ost. 2 s)</span></div>
+        <div class="stat"><b id="sReq">–</b><span>fps zgłoszone przez kamerę</span></div>
+        <div class="stat"><b id="sDrop">–</b><span>szac. zgubione klatki</span></div>
+        <div class="stat"><b id="sJit">–</b><span>max odstęp [ms]</span></div>
+        <div class="stat"><b id="sDisp">–</b><span>fps wyświetlane (≤ odśw. monitora)</span></div>
+        <div class="stat"><b id="sRes">–</b><span>rozdzielczość / format</span></div>
+      </div>
+      <div class="row" style="margin-top:8px"><button id="btnReset">Zeruj liczniki</button><span class="hint">Pomiar trwa cały czas; zostaw 30–60 s i patrz na zgubione klatki.</span></div>
+    </section>
+  </div>
+
+  <div>
+    <section>
+      <h2>3. Ekspozycja i obraz (kontrolki zgłoszone przez przeglądarkę)</h2>
+      <div id="controls"><p class="hint">Uruchom kamerę, żeby zobaczyć dostępne kontrolki.</p></div>
+      <p class="hint">Uwaga: <code>exposureTime</code> w Chromium jest w jednostkach 100 µs (10 = 1 ms). Cel dla pedałowania: ≤ 1 ms. Przy 120 fps czas ekspozycji nie może przekroczyć ~8,3 ms — przy autoekspozycji w słabym świetle kamera może sama obniżyć fps.</p>
+    </section>
+
+    <section>
+      <h2>4. Podgląd na drugim ekranie / TV</h2>
+      <div class="row">
+        <button id="btnScreens">Wykryj ekrany</button>
+        <select id="selScreen"><option>—</option></select>
+      </div>
+      <div class="row">
+        <button id="btnFsScreen">A: pełny ekran na wybranym ekranie</button>
+        <button id="btnPopup">B: osobne okno (ten sam strumień)</button>
+        <button id="btnSecond">C: drugie otwarcie tej samej kamery</button>
+      </div>
+      <p class="hint">A = Window Management API (jak docelowe okno TV). B = drugie okno dostaje ten sam strumień. C = sprawdza, czy kamerę może otworzyć drugi odbiorca naraz (ważne dla osobnego okna TV w Tauri).</p>
+    </section>
+
+    <section>
+      <h2>Wynik</h2>
+      <ul class="verdict" id="verdict"><li class="hint">Brak danych.</li></ul>
+      <button id="btnCopy">Kopiuj raport (JSON)</button>
+    </section>
+  </div>
+</div>
+
+<section>
+  <h2>Ustawienia i możliwości ścieżki (getSettings / getCapabilities)</h2>
+  <pre id="caps">–</pre>
+</section>
+<section>
+  <h2>Log</h2>
+  <pre id="log"></pre>
+</section>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const logEl = $('log');
+  const report = { userAgent: navigator.userAgent, startedAt: new Date().toISOString(), runs: [], tests: {} };
+  function log(msg, cls) {
+    const line = `[${new Date().toLocaleTimeString()}] ${msg}`;
+    const span = document.createElement('div'); span.textContent = line; if (cls) span.className = cls;
+    logEl.prepend(span);
+  }
+
+  let stream = null, track = null, reader = null, rvfcHandle = null;
+  let stats = null;
+  let screens = [];
+
+  function resetStats() {
+    stats = { frames: 0, window: [], lastTs: null, drops: 0, maxGapMs: 0, dispWindow: [] };
+  }
+  resetStats();
+
+  // ---------- devices ----------
+  async function listDevices() {
+    try {
+      const tmp = await navigator.mediaDevices.getUserMedia({ video: true });
+      tmp.getTracks().forEach(t => t.stop());
+    } catch (e) { log('Brak zgody na kamerę: ' + e.name + ' ' + e.message, 'bad'); return; }
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    const sel = $('selDevice'); sel.innerHTML = '';
+    devs.forEach((d, i) => {
+      const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || `Kamera ${i + 1}`;
+      if (/33UX|Imaging Source|DFK/i.test(d.label)) o.selected = true;
+      sel.appendChild(o);
+    });
+    log(`Znaleziono kamer: ${devs.length} → ${devs.map(d => d.label).join(' | ')}`);
+  }
+
+  // ---------- start / stop ----------
+  async function start() {
+    await stop();
+    const w = +$('inW').value, h = +$('inH').value, f = +$('inF').value, exact = $('chkExact').checked;
+    const c = exact
+      ? { width: { exact: w }, height: { exact: h }, frameRate: { exact: f } }
+      : { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: f } };
+    c.deviceId = { exact: $('selDevice').value };
+    log(`Start: ${w}×${h} @ ${f} fps (${exact ? 'exact' : 'ideal'})`);
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: c, audio: false });
+    } catch (e) {
+      log(`getUserMedia odrzucone: ${e.name} ${e.constraint || ''} ${e.message}`, 'bad');
+      report.runs.push({ requested: { w, h, f, exact }, error: `${e.name} ${e.constraint || ''}` });
+      renderVerdict(); return;
+    }
+    track = stream.getVideoTracks()[0];
+    $('video').srcObject = stream;
+    $('btnStop').disabled = false;
+    const s = track.getSettings();
+    report.runs.push({ requested: { w, h, f, exact }, settings: s, capabilities: safeCaps() });
+    $('sReq').textContent = s.frameRate ? s.frameRate.toFixed(2) : '?';
+    $('sRes').textContent = `${s.width}×${s.height}`;
+    $('caps').textContent = JSON.stringify({ settings: s, capabilities: safeCaps() }, null, 2);
+    log(`Kamera zgłasza: ${s.width}×${s.height} @ ${s.frameRate} fps`, 'ok');
+    resetStats();
+    countFrames();
+    countDisplay();
+    buildControls();
+    renderVerdict();
+  }
+
+  async function stop() {
+    if (reader) { try { await reader.cancel(); } catch {} reader = null; }
+    if (rvfcHandle && $('video').cancelVideoFrameCallback) $('video').cancelVideoFrameCallback(rvfcHandle);
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null; track = null; $('btnStop').disabled = true;
+  }
+
+  function safeCaps() { try { return track.getCapabilities ? track.getCapabilities() : {}; } catch { return {}; } }
+
+  // ---------- frame counting (independent of display refresh) ----------
+  async function countFrames() {
+    if (!('MediaStreamTrackProcessor' in window)) { log('Brak MediaStreamTrackProcessor — licznik tylko z ekranu (zaniżony do odświeżania monitora).', 'warn'); return; }
+    const clone = track.clone();
+    const proc = new MediaStreamTrackProcessor({ track: clone });
+    reader = proc.readable.getReader();
+    const expectedUs = 1e6 / (track.getSettings().frameRate || +$('inF').value);
+    try {
+      for (;;) {
+        const { value: frame, done } = await reader.read();
+        if (done) break;
+        const ts = frame.timestamp; // µs
+        if (!stats.pixelFormat) { stats.pixelFormat = frame.format; $('sRes').textContent += ` ${frame.format || ''}`; }
+        frame.close();
+        const now = performance.now();
+        stats.frames++;
+        stats.window.push(now);
+        while (stats.window.length && now - stats.window[0] > 2000) stats.window.shift();
+        if (stats.lastTs !== null) {
+          const gap = ts - stats.lastTs;
+          if (gap > expectedUs * 1.5) stats.drops += Math.round(gap / expectedUs) - 1;
+          stats.maxGapMs = Math.max(stats.maxGapMs, gap / 1000);
+        }
+        stats.lastTs = ts;
+      }
+    } catch (e) { /* cancelled */ }
+    clone.stop();
+  }
+
+  function countDisplay() {
+    const v = $('video');
+    if (!v.requestVideoFrameCallback) return;
+    const cb = (now) => { stats.dispWindow.push(now); while (stats.dispWindow.length && now - stats.dispWindow[0] > 2000) stats.dispWindow.shift(); rvfcHandle = v.requestVideoFrameCallback(cb); };
+    rvfcHandle = v.requestVideoFrameCallback(cb);
+  }
+
+  setInterval(() => {
+    if (!track) return;
+    const fps = stats.window.length / 2;
+    const req = track.getSettings().frameRate || +$('inF').value;
+    const fpsEl = $('sFps'); fpsEl.textContent = fps.toFixed(1);
+    fpsEl.className = fps >= req * 0.97 ? 'ok' : fps >= req * 0.8 ? 'warn' : 'bad';
+    const dEl = $('sDrop'); dEl.textContent = stats.drops; dEl.className = stats.drops === 0 ? 'ok' : 'bad';
+    $('sJit').textContent = stats.maxGapMs.toFixed(1);
+    $('sDisp').textContent = (stats.dispWindow.length / 2).toFixed(1);
+    const run = report.runs[report.runs.length - 1];
+    if (run && !run.error) Object.assign(run, { measuredFps: +fps.toFixed(2), drops: stats.drops, maxGapMs: +stats.maxGapMs.toFixed(2), frames: stats.frames, pixelFormat: stats.pixelFormat || null });
+    renderVerdict();
+  }, 1000);
+
+  // ---------- controls ----------
+  const NUMERIC = ['exposureTime', 'exposureCompensation', 'colorTemperature', 'iso', 'brightness', 'contrast', 'saturation', 'sharpness', 'focusDistance', 'zoom'];
+  const MODES = ['exposureMode', 'whiteBalanceMode', 'focusMode'];
+  function buildControls() {
+    const box = $('controls'); box.innerHTML = '';
+    const caps = safeCaps(); const set = track.getSettings();
+    const found = [];
+    MODES.forEach(k => {
+      if (!Array.isArray(caps[k])) return;
+      found.push(k);
+      const row = document.createElement('div'); row.className = 'ctrl';
+      const sel = document.createElement('select');
+      caps[k].forEach(m => { const o = document.createElement('option'); o.value = m; o.textContent = m; if (set[k] === m) o.selected = true; sel.appendChild(o); });
+      const out = document.createElement('span'); out.className = 'hint'; out.textContent = set[k] ?? '';
+      sel.onchange = () => apply({ [k]: sel.value }, out);
+      row.append(Object.assign(document.createElement('label'), { textContent: k }), sel, out);
+      box.appendChild(row);
+    });
+    NUMERIC.forEach(k => {
+      const c = caps[k]; if (!c || typeof c.min !== 'number') return;
+      found.push(k);
+      const row = document.createElement('div'); row.className = 'ctrl';
+      const r = Object.assign(document.createElement('input'), { type: 'range', min: c.min, max: c.max, step: c.step || 1, value: set[k] ?? c.min });
+      const out = document.createElement('span'); out.className = 'hint';
+      const fmt = (v) => k === 'exposureTime' ? `${v} (= ${(v * 0.1).toFixed(2)} ms)` : `${v}`;
+      out.textContent = fmt(r.value);
+      r.oninput = () => { out.textContent = fmt(r.value); };
+      r.onchange = () => {
+        const extra = k === 'exposureTime' ? { exposureMode: 'manual' } : k === 'colorTemperature' ? { whiteBalanceMode: 'manual' } : k === 'focusDistance' ? { focusMode: 'manual' } : {};
+        apply({ ...extra, [k]: +r.value }, out, fmt);
+      };
+      row.append(Object.assign(document.createElement('label'), { textContent: `${k} [${c.min}..${c.max}]` }), r, out);
+      box.appendChild(row);
+    });
+    if (!found.length) box.innerHTML = '<p class="bad">Przeglądarka nie zgłasza żadnych kontrolek obrazu dla tej kamery. Ręczną ekspozycję trzeba będzie ustawiać poza przeglądarką (sterownik / IC Capture / moduł natywny).</p>';
+    report.tests.controls = { available: found, exposureManual: Array.isArray(caps.exposureMode) && caps.exposureMode.includes('manual'), exposureTimeRange: caps.exposureTime || null };
+    log(`Kontrolki: ${found.join(', ') || 'brak'}`);
+  }
+
+  async function apply(c, out, fmt) {
+    try {
+      await track.applyConstraints({ advanced: [c] });
+      const s = track.getSettings();
+      const key = Object.keys(c).pop();
+      const ok = s[key] === undefined ? 'nieznane' : (s[key] == c[key] ? 'OK' : `kamera ustawiła ${s[key]}`);
+      log(`applyConstraints ${JSON.stringify(c)} → ${ok}; fps teraz ${s.frameRate}`, ok === 'OK' ? 'ok' : 'warn');
+      (report.tests.applied ||= []).push({ constraint: c, result: s[key], fpsAfter: s.frameRate });
+      if (out && fmt) out.textContent = fmt(s[key] ?? c[key]);
+      $('sReq').textContent = s.frameRate ? s.frameRate.toFixed(2) : '?';
+    } catch (e) {
+      log(`applyConstraints ${JSON.stringify(c)} odrzucone: ${e.name} ${e.message}`, 'bad');
+      (report.tests.applied ||= []).push({ constraint: c, error: e.name });
+    }
+    renderVerdict();
+  }
+
+  // ---------- screens / TV ----------
+  async function detectScreens() {
+    if (!('getScreenDetails' in window)) { log('Brak Window Management API (getScreenDetails).', 'warn'); report.tests.windowManagement = 'unsupported'; renderVerdict(); return; }
+    try {
+      const d = await window.getScreenDetails();
+      screens = d.screens;
+      const sel = $('selScreen'); sel.innerHTML = '';
+      screens.forEach((s, i) => {
+        const o = document.createElement('option'); o.value = i;
+        o.textContent = `${s.label || 'Ekran ' + (i + 1)} ${s.width}×${s.height}${s.isPrimary ? ' (główny)' : ''}${s.isInternal ? ' (wbudowany)' : ''}`;
+        if (!s.isPrimary) o.selected = true;
+        sel.appendChild(o);
+      });
+      report.tests.windowManagement = { screens: screens.map(s => ({ label: s.label, w: s.width, h: s.height, primary: s.isPrimary })) };
+      log(`Ekrany: ${screens.length}`, 'ok');
+    } catch (e) { log(`getScreenDetails odrzucone: ${e.name} ${e.message}`, 'bad'); report.tests.windowManagement = 'denied'; }
+    renderVerdict();
+  }
+
+  async function fullscreenOnScreen() {
+    const s = screens[+$('selScreen').value];
+    try {
+      await $('stage').requestFullscreen(s ? { screen: s } : undefined);
+      report.tests.fullscreenOnScreen = 'ok';
+      log(`Pełny ekran na: ${s ? s.label : 'bieżącym'} (Esc = wyjście)`, 'ok');
+    } catch (e) { report.tests.fullscreenOnScreen = e.name; log(`requestFullscreen: ${e.name} ${e.message}`, 'bad'); }
+    renderVerdict();
+  }
+
+  function popup() {
+    if (!stream) { log('Najpierw Start.', 'warn'); return; }
+    const s = screens[+$('selScreen').value];
+    const feat = s ? `left=${s.availLeft},top=${s.availTop},width=${s.availWidth},height=${s.availHeight}` : 'width=960,height=720';
+    const w = window.open('', 'rk_tv', feat);
+    if (!w) { log('Okno zablokowane przez przeglądarkę.', 'bad'); report.tests.popup = 'blocked'; renderVerdict(); return; }
+    w.document.title = 'RK Bike Lab — podgląd TV';
+    w.document.body.style.cssText = 'margin:0;background:#000;cursor:none';
+    const v = w.document.createElement('video');
+    Object.assign(v, { autoplay: true, muted: true, playsInline: true });
+    v.style.cssText = 'width:100vw;height:100vh;object-fit:contain;display:block';
+    v.srcObject = stream;
+    w.document.body.appendChild(v);
+    w.document.body.ondblclick = () => w.document.documentElement.requestFullscreen();
+    report.tests.popup = 'opened';
+    log('Okno podglądu otwarte (dwuklik = pełny ekran). Sprawdź płynność na TV.', 'ok');
+    renderVerdict();
+  }
+
+  async function secondOpen() {
+    if (!track) { log('Najpierw Start.', 'warn'); return; }
+    const s = track.getSettings();
+    try {
+      const st2 = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: s.deviceId }, width: s.width, height: s.height, frameRate: s.frameRate } });
+      const s2 = st2.getVideoTracks()[0].getSettings();
+      log(`Drugie otwarcie OK: ${s2.width}×${s2.height} @ ${s2.frameRate}. Pierwszy strumień nadal działa: ${track.readyState}`, 'ok');
+      report.tests.secondOpen = { ok: true, settings: s2, firstStillLive: track.readyState === 'live' };
+      setTimeout(() => st2.getTracks().forEach(t => t.stop()), 3000);
+    } catch (e) {
+      log(`Drugie otwarcie nieudane: ${e.name} ${e.message}`, 'bad');
+      report.tests.secondOpen = { ok: false, error: e.name };
+    }
+    renderVerdict();
+  }
+
+  // ---------- verdict ----------
+  function renderVerdict() {
+    const ul = $('verdict'); const items = [];
+    const run = report.runs[report.runs.length - 1];
+    if (run) {
+      if (run.error) items.push(['bad', `Tryb ${run.requested.w}×${run.requested.h}@${run.requested.f} odrzucony (${run.error}).`]);
+      else if (run.measuredFps !== undefined) {
+        const target = run.settings.frameRate || run.requested.f;
+        const cls = run.measuredFps >= target * 0.97 && run.drops === 0 ? 'ok' : run.measuredFps >= target * 0.8 ? 'warn' : 'bad';
+        items.push([cls, `Odbiór: ${run.measuredFps} fps z ${target} (${run.settings.width}×${run.settings.height}), zgubione: ${run.drops}.`]);
+      }
+    }
+    const c = report.tests.controls;
+    if (c) items.push([c.exposureManual ? 'ok' : 'bad', c.exposureManual ? `Ręczna ekspozycja dostępna w przeglądarce (zakres exposureTime ${c.exposureTime ? c.exposureTime.min + '..' + c.exposureTime.max : '?'} ×100 µs).` : 'Ręczna ekspozycja NIEdostępna w przeglądarce.']);
+    const ap = (report.tests.applied || []).filter(a => 'exposureTime' in a.constraint);
+    if (ap.length) { const last = ap[ap.length - 1]; items.push([last.error ? 'bad' : 'ok', last.error ? `Ustawienie exposureTime odrzucone (${last.error}).` : `exposureTime ustawione na ${last.result} (×100 µs), fps po zmianie: ${last.fpsAfter}.`]); }
+    const wm = report.tests.windowManagement;
+    if (wm) items.push([typeof wm === 'object' ? 'ok' : 'warn', typeof wm === 'object' ? `Ekrany wykryte: ${wm.screens.length}.` : `Window Management: ${wm}.`]);
+    if (report.tests.fullscreenOnScreen) items.push([report.tests.fullscreenOnScreen === 'ok' ? 'ok' : 'bad', `Pełny ekran na wybranym ekranie: ${report.tests.fullscreenOnScreen}.`]);
+    if (report.tests.popup) items.push([report.tests.popup === 'opened' ? 'ok' : 'bad', `Osobne okno z tym samym strumieniem: ${report.tests.popup}.`]);
+    const so = report.tests.secondOpen;
+    if (so) items.push([so.ok ? 'ok' : 'bad', so.ok ? 'Drugie otwarcie tej samej kamery działa.' : `Drugie otwarcie kamery nie działa (${so.error}).`]);
+    ul.innerHTML = items.length ? '' : '<li class="hint">Brak danych.</li>';
+    items.forEach(([cls, t]) => { const li = document.createElement('li'); li.className = cls; li.textContent = t; ul.appendChild(li); });
+  }
+
+  // ---------- wiring ----------
+  $('btnPerm').onclick = listDevices;
+  $('btnStart').onclick = start;
+  $('btnStop').onclick = stop;
+  $('btnReset').onclick = () => { const lt = stats.lastTs; resetStats(); stats.lastTs = lt; };
+  $('btnScreens').onclick = detectScreens;
+  $('btnFsScreen').onclick = fullscreenOnScreen;
+  $('btnPopup').onclick = popup;
+  $('btnSecond').onclick = secondOpen;
+  $('chkKops').onchange = (e) => { $('kops').hidden = !e.target.checked; };
+  document.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { const [w, h, f] = b.dataset.p.split(','); $('inW').value = w; $('inH').value = h; $('inF').value = f; });
+  $('btnCopy').onclick = async () => {
+    const txt = JSON.stringify(report, null, 2);
+    try { await navigator.clipboard.writeText(txt); log('Raport skopiowany do schowka.', 'ok'); }
+    catch { $('caps').textContent = txt; log('Schowek niedostępny — raport wstawiony w panel ustawień, skopiuj ręcznie.', 'warn'); }
+  };
+  if (!navigator.mediaDevices) log('navigator.mediaDevices niedostępne — otwórz plik w Edge/Chrome.', 'bad');
+})();
+</script>
+</body>
+</html>
